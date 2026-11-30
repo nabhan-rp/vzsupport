@@ -1,5 +1,13 @@
 # Troubleshooting
 
+## Turnstile succeeds, but submission says "Failed to fetch"
+
+Check the browser Network panel for the request to `/api/public/tickets`:
+
+- If `OPTIONS` returns a Cloudflare 403 HTML page without `Access-Control-Allow-Origin`, or `POST` redirects to a `*.cloudflareaccess.com/cdn-cgi/access/login` URL, Cloudflare Access is intercepting the public endpoint before the Worker handles it. The Worker cannot call Turnstile Siteverify in this case.
+- Configure Access Bypass only for `support.vz.gay/`, `support.vz.gay/api/public/tickets`, and `support.vz.gay/api/public/tickets/status`. Keep `/admin` and staff API routes protected. Check Access application/policy precedence so the staff application does not capture those public paths.
+- Retry and confirm the API response is Worker JSON with the expected CORS headers. Only investigate Turnstile secret, hostname, or token failures after the request reaches the Worker; those failures return an API response rather than an Access login redirect.
+
 ## Browser reports a CORS or network error
 
 1. Inspect the browser’s actual page origin, including scheme, `www`/apex host, preview host, and port.
