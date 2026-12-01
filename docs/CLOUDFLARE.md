@@ -29,7 +29,9 @@ The public customer portal and status lookup must remain reachable without an in
 
 ## 3. Configure public intake protection
 
-Create a Turnstile widget that allows `support.vz.gay` for the customer portal here and each hostname used by the separate VZ portal form. Add hostnames to `TURNSTILE_EXPECTED_HOSTNAMES` and matching browser origins to `PUBLIC_FORM_ORIGINS` in `wrangler.jsonc`. The checked-in defaults include `support.vz.gay`, `vz.gay`, and `www.vz.gay`; remove hosts you do not use. Set the public site key in the Worker page and separate VZ portal project; it is not a secret. Confirm the provided site key is configured to allow `support.vz.gay`.
+Create a Turnstile widget and allow `support.vz.gay` for the customer portal here, along with each hostname used by the separate VZ portal form. Copy that widget's **site key (public key)** into the `data-sitekey` attribute on the support page and configure the same public key in the separate VZ portal form. The site key must actually be installed in the page/widget; adding hostnames to an allowlist alone does not render or configure a Turnstile widget. The site key is public and may be included in browser code.
+
+Add the widget hostnames to `TURNSTILE_EXPECTED_HOSTNAMES` and matching browser origins to `PUBLIC_FORM_ORIGINS` in `wrangler.jsonc`. The checked-in defaults include `support.vz.gay`, `vz.gay`, and `www.vz.gay`; remove hosts you do not use. Store the widget's separate **secret key** only as the Worker secret below; the Worker uses it for server-side Siteverify and it must never be placed in site HTML or browser code.
 
 Store the Turnstile secret as a Worker secret:
 

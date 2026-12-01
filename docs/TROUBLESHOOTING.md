@@ -33,9 +33,39 @@ Do not fix CORS by setting wildcard `*`.
 ## API returns `503`
 
 - `Ticket database is not configured`: check the D1 binding name `SUPPORT_DB` and Worker deployment.
-- `Public ticket verification is not configured`: add the `TURNSTILE_SECRET_KEY` secret and configure `TURNSTILE_EXPECTED_HOSTNAMES`.
+- `Public ticket verification is not configured`: add the Turnstile **secret key** as the `TURNSTILE_SECRET_KEY` Worker secret and configure `TURNSTILE_EXPECTED_HOSTNAMES`. The Turnstile **site key (public key)** is separate: configure it in the page's widget `data-sitekey`; adding allowed hostnames does not install the widget/site key. A missing or incorrect site key typically prevents the widget from loading or issuing a token, while this API 503 means the server-side verification configuration is missing.
 - `Staff access is not configured`: set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` before using staff routes.
 - Confirm the D1 schema was applied to the same database ID bound to this Worker.
+
+If the Turnstile widget is missing, fails to load, or cannot complete a challenge, verify that the page uses the **site key** from the intended Turnstile widget and that the widget allows the page's hostname. The Worker page currently embeds its public site key in `data-sitekey`; configure the separate portal project's widget with its site key as well. Never put the secret key in browser code.
+
+## Ticket submission returns `500` and Worker logs show a D1 insert failure
+
+If `PRAGMA table_info(tickets);` returns no rows in the D1 database bound to `SUPPORT_DB`, the `tickets` table has not been created there. The Worker can verify Turnstile successfully but fails when it tries to insert the ticket.
+
+In that database's D1 Console, apply the schema from [`apps/support-worker/schema.sql`](../apps/support-worker/schema.sql). If entering it manually, run these statements:
+
+```sql
+CREATE TABLE IF NOT EXISTS tickets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  customer_name TEXT NOT NULL,
+  reporter_email TEXT,
+  category TEXT,
+  target_url TEXT,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_tickets_created_at
+  ON tickets (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_tickets_status_created_at
+  ON tickets (status, created_at DESC);
+```
+
+Run each statement separately if the Console does not accept a multi-statement query. Then rerun `PRAGMA table_info(tickets);` and confirm it lists the ticket columns before retrying the form. `IF NOT EXISTS` makes these statements safe to re-run; do not drop or recreate an existing table.
 
 ## Staff console loops to login or returns `401`
 
