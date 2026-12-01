@@ -11,7 +11,7 @@ Check the browser Network panel for the request to `/api/public/tickets`:
 ## Browser reports a CORS or network error
 
 1. Inspect the browser’s actual page origin, including scheme, `www`/apex host, preview host, and port.
-2. Confirm that exact origin is present in `PUBLIC_FORM_ORIGINS`, without a trailing slash or path.
+2. Confirm the origin is present in `PUBLIC_FORM_ORIGINS` as an exact origin (scheme + host, no path or trailing slash), or is an HTTPS subdomain of a configured root domain.
 3. Confirm `OPTIONS /api/public/tickets` returns `204` with that exact `Access-Control-Allow-Origin`.
 4. Confirm public `/` and the public API paths `/api/public/tickets` and `/api/public/tickets/status` are not intercepted by the staff Cloudflare Access application.
 5. Confirm the portal is calling the HTTPS URL `https://support.vz.gay/api/public/tickets`.
@@ -20,7 +20,7 @@ Do not fix CORS by setting wildcard `*`.
 
 ## API returns `403`
 
-- `Origin is not allowed`: add the exact trusted browser origin to `PUBLIC_FORM_ORIGINS`.
+- `Origin is not allowed`: add the exact trusted browser origin to `PUBLIC_FORM_ORIGINS`, or configure its root domain to allow the apex and subdomains. Only use the root-domain setting if all subdomains are trusted.
 - `Human verification failed`: check that the user completed the widget, that the token is fresh, and that Turnstile permits the hostname returned by siteverify.
 - Confirm hostname spelling in the Turnstile widget and `TURNSTILE_EXPECTED_HOSTNAMES`. The origin includes scheme; the hostname value does not.
 

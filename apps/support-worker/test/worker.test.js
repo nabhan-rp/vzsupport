@@ -380,26 +380,34 @@ test("public ticket status uses the same not-found response for mismatched crede
   });
 });
 
-test("public ticket preflight only allows the configured portal origin", async () => {
+test("public ticket preflight allows an apex and its HTTPS subdomains only", async () => {
   const allowed = await worker.fetch(
     makeRequest("/api/public/tickets", {
       method: "OPTIONS",
-      headers: { Origin: publicOrigin },
+      headers: { Origin: supportOrigin },
     }),
     { PUBLIC_FORM_ORIGINS: publicOrigin }
   );
   assert.equal(allowed.status, 204);
-  assert.equal(allowed.headers.get("Access-Control-Allow-Origin"), publicOrigin);
+  assert.equal(allowed.headers.get("Access-Control-Allow-Origin"), supportOrigin);
 
-  const denied = await worker.fetch(
-    makeRequest("/api/public/tickets", {
-      method: "OPTIONS",
-      headers: { Origin: "https://attacker.example" },
-    }),
-    { PUBLIC_FORM_ORIGINS: publicOrigin }
-  );
-  assert.equal(denied.status, 403);
-  assert.equal(denied.headers.get("Access-Control-Allow-Origin"), null);
+  for (const origin of [
+    "https://attacker.example",
+    "https://vz.gay.attacker.example",
+    "https://notvz.gay",
+    "http://desk.vz.gay",
+    "https://desk.vz.gay:8443",
+  ]) {
+    const denied = await worker.fetch(
+      makeRequest("/api/public/tickets", {
+        method: "OPTIONS",
+        headers: { Origin: origin },
+      }),
+      { PUBLIC_FORM_ORIGINS: publicOrigin }
+    );
+    assert.equal(denied.status, 403, origin);
+    assert.equal(denied.headers.get("Access-Control-Allow-Origin"), null, origin);
+  }
 });
 
 test("public ticket intake rejects unapproved origins before parsing the payload", async () => {
@@ -465,7 +473,7 @@ test("public ticket intake rejects non-HTTP target URLs", async () => {
   assert.equal(database.calls.length, 0);
 });
 
-test("public ticket intake verifies Turnstile and persists a reference", async (t) => {
+test("public ticket intake allows apex-configured subdomains and persists a reference", async (t) => {
   const database = makeDatabase();
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
@@ -499,9 +507,9 @@ test("public ticket intake verifies Turnstile and persists a reference", async (
     }),
     {
       SUPPORT_DB: database,
-      PUBLIC_FORM_ORIGINS: `${publicOrigin},${supportOrigin}`,
+      PUBLIC_FORM_ORIGINS: publicOrigin,
       TURNSTILE_SECRET_KEY: "turnstile-secret",
-      TURNSTILE_EXPECTED_HOSTNAMES: "support.vz.gay",
+      TURNSTILE_EXPECTED_HOSTNAMES: "vz.gay",
     }
   );
 

@@ -430,9 +430,51 @@ function allowedPublicOrigins(env) {
     .filter(Boolean);
 }
 
+function matchesConfiguredHostname(hostname, configuredHostnames) {
+  const normalizedHostname = hostname.toLowerCase();
+  return configuredHostnames.some((configuredHostname) => {
+    const normalizedConfiguredHostname = configuredHostname.toLowerCase();
+    return (
+      normalizedHostname === normalizedConfiguredHostname ||
+      normalizedHostname.endsWith(`.${normalizedConfiguredHostname}`)
+    );
+  });
+}
+
+function isAllowedPublicOrigin(origin, env) {
+  if (!origin) return false;
+  let parsedOrigin;
+  try {
+    parsedOrigin = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsedOrigin.origin !== origin) return false;
+
+  return allowedPublicOrigins(env).some((configuredOrigin) => {
+    if (origin === configuredOrigin) return true;
+    let parsedConfiguredOrigin;
+    try {
+      parsedConfiguredOrigin = new URL(configuredOrigin);
+    } catch {
+      return false;
+    }
+    return (
+      parsedOrigin.protocol === "https:" &&
+      parsedConfiguredOrigin.protocol === "https:" &&
+      parsedOrigin.port === parsedConfiguredOrigin.port &&
+      parsedConfiguredOrigin.origin === configuredOrigin &&
+      matchesConfiguredHostname(
+        parsedOrigin.hostname,
+        [parsedConfiguredOrigin.hostname]
+      )
+    );
+  });
+}
+
 function validatePublicOrigin(request, env) {
   const origin = request.headers.get("origin");
-  if (!origin || !allowedPublicOrigins(env).includes(origin)) {
+  if (!isAllowedPublicOrigin(origin, env)) {
     return json({ error: "Origin is not allowed" }, 403);
   }
   return null;
@@ -443,7 +485,7 @@ function publicCorsResponse(request, env, response) {
   const headers = new Headers(response.headers);
   headers.set("Vary", "Origin");
   headers.set("Cache-Control", "no-store");
-  if (origin && allowedPublicOrigins(env).includes(origin)) {
+  if (isAllowedPublicOrigin(origin, env)) {
     headers.set("Access-Control-Allow-Origin", origin);
     headers.set("Access-Control-Allow-Methods", "POST, OPTIONS");
     headers.set("Access-Control-Allow-Headers", "Content-Type");
@@ -480,7 +522,11 @@ async function verifyTurnstile(token, request, env) {
     .split(",")
     .map((hostname) => hostname.trim())
     .filter(Boolean);
-  return result.success === true && allowedHostnames.includes(result.hostname);
+  return (
+    result.success === true &&
+    typeof result.hostname === "string" &&
+    matchesConfiguredHostname(result.hostname, allowedHostnames)
+  );
 }
 
 function customerPortalPage() {

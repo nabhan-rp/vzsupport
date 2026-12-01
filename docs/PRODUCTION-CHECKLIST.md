@@ -14,7 +14,7 @@ Use this checklist before pointing the public VZ report form to the Worker. It i
 - [ ] Create D1 database and set its ID in `apps/support-worker/wrangler.jsonc`.
 - [ ] Apply `apps/support-worker/schema.sql` to the intended database.
 - [ ] Set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` to the values for the staff Access application.
-- [ ] Set exact `PUBLIC_FORM_ORIGINS` and `TURNSTILE_EXPECTED_HOSTNAMES` values.
+- [ ] Set `PUBLIC_FORM_ORIGINS` and `TURNSTILE_EXPECTED_HOSTNAMES` to exact hosts, or a root domain only when every subdomain is trusted (Worker root-domain entries allow subdomains; Turnstile root hostnames automatically include subdomains).
 - [ ] Store the Turnstile secret using `wrangler secret put`; do not commit it.
 - [ ] Create/assign the `support.vz.gay` custom domain to the Worker.
 - [ ] `npm run check` passes.

@@ -10,7 +10,7 @@ The portal’s report form submits to the public API over HTTPS:
 POST https://support.vz.gay/api/public/tickets
 ```
 
-The browser request is cross-origin because the page runs on `vz.gay` while the API runs on `support.vz.gay`. The Worker checks that the request’s exact `Origin` is in `PUBLIC_FORM_ORIGINS`, validates the report, verifies the Turnstile token with Cloudflare, and then writes the ticket to D1.
+The browser request is cross-origin because the page runs on `vz.gay` while the API runs on `support.vz.gay`. The Worker checks that the request's `Origin` is allowed by `PUBLIC_FORM_ORIGINS`, validates the report, verifies the Turnstile token with Cloudflare, and then writes the ticket to D1.
 
 Do not call staff endpoints from portal code. In particular, never call `GET /api/tickets` from the public website.
 
@@ -18,12 +18,12 @@ Do not call staff endpoints from portal code. In particular, never call `GET /ap
 
 1. Deploy and configure the support Worker first, following [Cloudflare setup](./CLOUDFLARE.md).
 2. Confirm that D1 is initialized with `apps/support-worker/schema.sql`.
-3. Configure `PUBLIC_FORM_ORIGINS` with the exact production origin(s) that will host the portal form. Origin includes scheme and hostname, but no path or trailing slash, e.g. `https://vz.gay`.
-4. Create a Turnstile widget for the same portal hostname(s). Configure its hostnames in `TURNSTILE_EXPECTED_HOSTNAMES`.
+3. Configure `PUBLIC_FORM_ORIGINS` with the production origin(s) that will host the portal form. Origin includes scheme and hostname, but no path or trailing slash, e.g. `https://vz.gay`. The Worker treats a configured HTTPS root origin as allowing its apex and every subdomain; only use this if every subdomain is trusted to submit tickets. Otherwise configure each exact origin separately.
+4. Create a Turnstile widget for the same portal hostname(s). Configure its hostnames in `TURNSTILE_EXPECTED_HOSTNAMES`. Turnstile itself permits a root hostname to cover its subdomains; add the root domain, not a wildcard string.
 5. Add the Turnstile public site key and API URL to the portal project’s supported environment/build configuration. The site key is public; the secret key belongs only in Worker secrets.
 6. If the Google AI Studio preview has a different origin, add that exact origin to `PUBLIC_FORM_ORIGINS` and its hostname to the Turnstile widget/Worker allowlist only while you actively need preview testing. Remove temporary preview origins before production.
 
-Check `https://` variants, `www` vs. apex hostnames, custom preview URLs, and local development separately; they are distinct origins. A CORS origin is not the same value as a Turnstile hostname.
+Check `https://` variants, `www` vs. apex hostnames, custom preview URLs, and local development separately; they are distinct origins unless covered by a configured root domain. A CORS origin is not the same value as a Turnstile hostname.
 
 ## Portal-side configuration
 
@@ -109,12 +109,12 @@ For the customer portal hosted at `https://support.vz.gay` and an additional por
 
 ```jsonc
 "vars": {
-  "PUBLIC_FORM_ORIGINS": "https://support.vz.gay,https://vz.gay,https://www.vz.gay",
-  "TURNSTILE_EXPECTED_HOSTNAMES": "support.vz.gay,vz.gay,www.vz.gay"
+  "PUBLIC_FORM_ORIGINS": "https://vz.gay",
+  "TURNSTILE_EXPECTED_HOSTNAMES": "vz.gay"
 }
 ```
 
-Replace these examples with the actual hosts. Add an origin to `PUBLIC_FORM_ORIGINS` only when the exact browser origin is trusted; add its hostname to Turnstile’s host allowlist and `TURNSTILE_EXPECTED_HOSTNAMES`. Never use `*` for the public form CORS allowlist.
+Replace these examples with the actual hosts. A configured root domain allows that hostname and all its subdomains in the Worker; only use one when all those sites are trusted. For narrower access, list individual origins/hostnames. The Worker does not accept a literal `*`; Turnstile hostname management also rejects wildcard characters and instead automatically includes subdomains when a root hostname is added.
 
 ## Integration acceptance checklist
 
