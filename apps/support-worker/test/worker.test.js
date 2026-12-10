@@ -25,6 +25,10 @@ function makeDatabase() {
               calls.push({ query, values });
               return { meta: { last_row_id: 42, changes: 1 } };
             },
+            async all() {
+              calls.push({ query, values });
+              return { results: [] };
+            },
             async first() {
               calls.push({ query, values });
               return null;
@@ -53,6 +57,19 @@ function makeLookupDatabase(ticket) {
       };
     },
   };
+}
+
+async function makeAccountCookie(payload, secret) {
+  const encode = (value) => Buffer.from(value).toString("base64url");
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
+  const key = await crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["encrypt"]);
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    new TextEncoder().encode(JSON.stringify(payload))
+  );
+  return `${encode(iv)}.${encode(new Uint8Array(ciphertext))}`;
 }
 
 test("staff ticket APIs reject requests without Cloudflare Access", async () => {
@@ -181,7 +198,268 @@ test("public homepage serves customer ticket forms and reads the ref query witho
   assert.match(html, /reference"\)\.value = requestedReference/);
   assert.match(html, /fetch\("\/api\/public\/tickets"/);
   assert.match(html, /\/api\/public\/tickets\/status\?/);
+  assert.match(html, /Masuk dengan Akun VZ/);
+  assert.match(html, /https:\/\/myaccount\.vz\.gay/);
+  assert.match(html, /Tiket Akun VZ/);
   assert.doesNotMatch(html, /Technician Console/);
+});
+
+test("optional VZ login starts OIDC authorization with PKCE S256", async (t) => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    assert.equal(input, "https://accounts.vz.gay/.well-known/openid-configuration");
+    return Response.json({
+      issuer: "https://accounts.vz.gay",
+      authorization_endpoint: "https://accounts.vz.gay/oauth/authorize",
+      token_endpoint: "https://accounts.vz.gay/oauth/token",
+      userinfo_endpoint: "https://accounts.vz.gay/oauth/userinfo",
+      jwks_uri: "https://accounts.vz.gay/.well-known/jwks.json",
+    });
+  };
+  t.after(() => {
+    globalThis.fetch = previousFetch;
+  });
+
+  const response = await worker.fetch(makeRequest("/auth/login"), {
+    OIDC_SESSION_SECRET: "test-session-secret",
+  });
+  const authorize = new URL(response.headers.get("Location"));
+  assert.equal(response.status, 302);
+  assert.equal(authorize.origin, "https://accounts.vz.gay");
+  assert.equal(authorize.pathname, "/oauth/authorize");
+  assert.equal(authorize.searchParams.get("client_id"), "vzsupport");
+  assert.equal(authorize.searchParams.get("redirect_uri"), "https://support.vz.gay/auth/callback");
+  assert.equal(authorize.searchParams.get("code_challenge_method"), "S256");
+  assert.equal(authorize.searchParams.get("code_challenge").length, 43);
+  assert.match(response.headers.get("Set-Cookie"), /HttpOnly; Secure; SameSite=Lax/);
+});
+
+test("OIDC callback verifies signed ID token and establishes an encrypted account session", async (t) => {
+  const secret = "test-oidc-cookie-secret";
+  const state = "callback-state-value";
+  const verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+  const nonce = "callback-nonce-value";
+  const stateCookie = await makeAccountCookie(
+    { state, verifier, nonce, exp: Math.floor(Date.now() / 1000) + 600 },
+    secret
+  );
+  const { privateKey, publicKey } = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"]
+  );
+  const jwk = { ...(await crypto.subtle.exportKey("jwk", publicKey)), kid: "vz-oidc-test" };
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const tokenHeader = encode({ alg: "ES256", kid: jwk.kid, typ: "JWT" });
+  const tokenClaims = encode({
+    iss: "https://accounts.vz.gay",
+    sub: "vzu_callback_user",
+    aud: "vzsupport",
+    exp: Math.floor(Date.now() / 1000) + 600,
+    nonce,
+    email: "ada@vz.gay",
+    email_verified: true,
+  });
+  const signedInput = `${tokenHeader}.${tokenClaims}`;
+  const signature = await crypto.subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" },
+    privateKey,
+    new TextEncoder().encode(signedInput)
+  );
+  const idToken = `${signedInput}.${Buffer.from(signature).toString("base64url")}`;
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    if (url === "https://accounts.vz.gay/.well-known/openid-configuration") {
+      return Response.json({
+        issuer: "https://accounts.vz.gay",
+        authorization_endpoint: "https://accounts.vz.gay/oauth/authorize",
+        token_endpoint: "https://accounts.vz.gay/oauth/token",
+        userinfo_endpoint: "https://accounts.vz.gay/oauth/userinfo",
+        jwks_uri: "https://accounts.vz.gay/.well-known/jwks.json",
+      });
+    }
+    if (url === "https://accounts.vz.gay/oauth/token") {
+      const form = new URLSearchParams(init.body);
+      assert.equal(form.get("code_verifier"), verifier);
+      assert.equal(form.get("redirect_uri"), "https://support.vz.gay/auth/callback");
+      return Response.json({ access_token: "test-access-token", id_token: idToken });
+    }
+    if (url === "https://accounts.vz.gay/oauth/userinfo") {
+      assert.equal(new Headers(init.headers).get("Authorization"), "Bearer test-access-token");
+      return Response.json({
+        sub: "vzu_callback_user",
+        preferred_username: "ada",
+        name: "Ada Lovelace",
+        email: "ada@vz.gay",
+      });
+    }
+    if (url === "https://accounts.vz.gay/.well-known/jwks.json") {
+      return Response.json({ keys: [jwk] });
+    }
+    throw new Error(`Unexpected OIDC request: ${url}`);
+  };
+  t.after(() => {
+    globalThis.fetch = previousFetch;
+  });
+
+  const callback = await worker.fetch(
+    makeRequest(`/auth/callback?code=one-time-code&state=${encodeURIComponent(state)}`, {
+      headers: { Cookie: `vz_support_oidc_state=${stateCookie}` },
+    }),
+    { OIDC_SESSION_SECRET: secret }
+  );
+  assert.equal(callback.status, 302);
+  assert.equal(callback.headers.get("Location"), "https://support.vz.gay/");
+  const cookies = callback.headers.get("Set-Cookie");
+  const sessionCookie = cookies.match(/vz_support_account=([^;,]+)/)?.[1];
+  assert.ok(sessionCookie);
+  assert.doesNotMatch(sessionCookie, /vzu_callback_user|ada@vz\.gay/);
+
+  const session = await worker.fetch(
+    makeRequest("/api/account/me", { headers: { Cookie: `vz_support_account=${sessionCookie}` } }),
+    { OIDC_SESSION_SECRET: secret }
+  );
+  assert.deepEqual((await session.json()).user, {
+    sub: "vzu_callback_user",
+    username: "ada",
+    name: "Ada Lovelace",
+    email: "ada@vz.gay",
+  });
+});
+
+test("account session overrides submitted identity and lists only owned tickets", async (t) => {
+  const secret = "test-account-session-secret";
+  const sessionCookie = await makeAccountCookie(
+    {
+      sub: "vzu_user_123",
+      username: "ada",
+      name: "Ada Lovelace",
+      email: "ada@vz.gay",
+      exp: Math.floor(Date.now() / 1000) + 600,
+    },
+    secret
+  );
+  const database = makeDatabase();
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ success: true, hostname: "support.vz.gay" });
+  t.after(() => {
+    globalThis.fetch = previousFetch;
+  });
+
+  const response = await worker.fetch(
+    makeRequest("/api/public/tickets", {
+      method: "POST",
+      headers: {
+        Origin: publicOrigin,
+        Cookie: `vz_support_account=${sessionCookie}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        customerName: "Impersonated name",
+        reporterEmail: "attacker@example.com",
+        subject: "Help request",
+        body: "Please help.",
+        turnstileToken: "test-token",
+      }),
+    }),
+    {
+      SUPPORT_DB: database,
+      OIDC_SESSION_SECRET: secret,
+      PUBLIC_FORM_ORIGINS: publicOrigin,
+      TURNSTILE_SECRET_KEY: "turnstile-secret",
+      TURNSTILE_EXPECTED_HOSTNAMES: "vz.gay",
+    }
+  );
+
+  assert.equal(response.status, 201);
+  assert.deepEqual(database.calls[0].values, [
+    "Ada Lovelace",
+    "ada@vz.gay",
+    "vz_account",
+    "vzu_user_123",
+    "ada",
+    "general",
+    null,
+    "Help request",
+    "Please help.",
+  ]);
+
+  const meResponse = await worker.fetch(
+    makeRequest("/api/account/me", { headers: { Cookie: `vz_support_account=${sessionCookie}` } }),
+    { OIDC_SESSION_SECRET: secret }
+  );
+  assert.deepEqual((await meResponse.json()).user, {
+    sub: "vzu_user_123",
+    username: "ada",
+    name: "Ada Lovelace",
+    email: "ada@vz.gay",
+  });
+
+  const ticketsResponse = await worker.fetch(
+    makeRequest("/api/account/tickets", { headers: { Cookie: `vz_support_account=${sessionCookie}` } }),
+    { OIDC_SESSION_SECRET: secret, SUPPORT_DB: database }
+  );
+  assert.equal(ticketsResponse.status, 200);
+  assert.match(database.calls[1].query, /WHERE vz_user_sub = \?1 OR lower\(reporter_email\) = lower\(\?2\)/);
+  assert.deepEqual(database.calls[1].values, ["vzu_user_123", "ada@vz.gay"]);
+});
+
+test("internal user summary requires the secret and only performs a scoped SELECT", async () => {
+  const calls = [];
+  const database = {
+    prepare(query) {
+      return {
+        bind(...values) {
+          return {
+            async first() {
+              calls.push({ query, values });
+              return { total: 3, open_count: 1, closed_count: 2, last_activity: "2026-12-09 12:34:56" };
+            },
+          };
+        },
+      };
+    },
+  };
+  const path = "/internal/v1/user-summary?serviceId=support&domain=support.vz.gay";
+  const env = { SUPPORT_DB: database, INTERNAL_RPC_SECRET: "internal-test-secret" };
+
+  const denied = await worker.fetch(
+    makeRequest(path, { headers: { "X-VZ-Internal-Secret": "wrong" } }),
+    env
+  );
+  assert.equal(denied.status, 401);
+  assert.equal(calls.length, 0);
+
+  const response = await worker.fetch(
+    makeRequest(path, {
+      headers: {
+        "X-VZ-Internal-Secret": env.INTERNAL_RPC_SECRET,
+        "X-VZ-User-Sub": "vzu_user_123",
+        "X-VZ-Legacy-Sub": "auth0|legacy-123",
+        "X-VZ-User-Email": "ada@example.com",
+        "X-VZ-Mail": "ada@vz.gay",
+      },
+    }),
+    env
+  );
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    ok: true,
+    serviceId: "support",
+    hasActivity: true,
+    summaryId: "1 tiket bantuan terbuka · 2 selesai",
+    summaryEn: "1 open support ticket · 2 closed",
+    highlights: [
+      { labelId: "Tiket terbuka", labelEn: "Open tickets", value: "1" },
+      { labelId: "Tiket selesai", labelEn: "Closed tickets", value: "2" },
+    ],
+    lastActivityAt: "2026-12-09T12:34:56.000Z",
+  });
+  assert.match(calls[0].query, /^\s*SELECT\b/i);
+  assert.doesNotMatch(calls[0].query, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER)\b/i);
+  assert.deepEqual(calls[0].values, ["vzu_user_123", "ada@example.com", "ada@vz.gay"]);
 });
 
 test("technician console moved to Access-protected /admin", async () => {
@@ -265,6 +543,8 @@ test("technician console includes clear ticket references and report metadata", 
   assert.match(html, /ticket\.category/);
   assert.match(html, /ticket\.customer_name/);
   assert.match(html, /ticket\.reporter_email/);
+  assert.match(html, /VZ ACCOUNT/);
+  assert.match(html, /PUBLIC \/ UMUM/);
   assert.match(html, /ticket\.target_url/);
   assert.match(html, /status\.toUpperCase\(\)/);
   assert.match(html, /target\.href = targetUrl\.toString\(\)/);
@@ -290,7 +570,8 @@ test("technician console includes clear ticket references and report metadata", 
     }
   );
   assert.equal(staffCreateResponse.status, 201);
-  assert.equal(database.calls[0].values[2], "general");
+  assert.equal(database.calls[0].values[2], "public");
+  assert.equal(database.calls[0].values[5], "general");
 });
 
 test("public ticket status validates reference and email before querying D1", async () => {
@@ -526,6 +807,9 @@ test("public ticket intake allows apex-configured subdomains and persists a refe
   assert.deepEqual(database.calls[0].values, [
     "Ada",
     "ada@example.com",
+    "public",
+    null,
+    null,
     "dmca",
     "https://example.com/report",
     "Abuse report",

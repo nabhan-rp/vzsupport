@@ -49,6 +49,10 @@ Local public submission still needs a working Turnstile secret/verification path
 - `POST /api/public/tickets` — public intake; requires an exact allowed Origin, JSON fields, Turnstile token, and D1.
 - `OPTIONS /api/public/tickets` — browser CORS preflight from an allowed origin.
 - `GET /` — public customer support portal.
+- `GET /auth/login` and `GET /auth/callback` — optional Akun VZ OIDC login using PKCE S256.
+- `GET /api/account/me` and `GET /api/account/tickets` — current account and its tickets; require the encrypted HttpOnly account session.
+- `POST /api/account/logout` — clear the local account session.
+- `GET /internal/v1/user-summary?serviceId=support&domain=support.vz.gay` — dashboard service-binding summary; requires `X-VZ-Internal-Secret` and user identity headers.
 - `GET /api/public/tickets/status?reference=VZ-YYYY-NNNNNN&email=...` — lookup one ticket after reference/email match; returns reference, status, category, subject, and creation time.
 - `GET /admin` — staff technician console; requires valid Cloudflare Access JWT.
 - `GET /api/tickets` — staff ticket list; requires valid Cloudflare Access JWT.

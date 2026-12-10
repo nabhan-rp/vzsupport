@@ -1,5 +1,10 @@
 const PUBLIC_TICKET_PATH = "/api/public/tickets";
 const PUBLIC_TICKET_STATUS_PATH = "/api/public/tickets/status";
+const OIDC_ISSUER = "https://accounts.vz.gay";
+const OIDC_CLIENT_ID = "vzsupport";
+const OIDC_REDIRECT_URI = "https://support.vz.gay/auth/callback";
+const OIDC_STATE_COOKIE = "vz_support_oidc_state";
+const ACCOUNT_SESSION_COOKIE = "vz_support_account";
 const TURNSTILE_SITE_KEY = "0x4AAAAAAGWaOorjmzmCqhEP";
 const MAX_REQUEST_BYTES = 16 * 1024;
 const ACCESS_KEYS_TTL_MS = 5 * 60 * 1000;
@@ -14,6 +19,26 @@ export default {
     const { pathname } = url;
 
     try {
+      if (pathname === "/auth/login" && request.method === "GET") {
+        return await startVzLogin(env);
+      }
+      if (pathname === "/auth/callback" && request.method === "GET") {
+        return await completeVzLogin(request, env, url);
+      }
+      if (pathname === "/api/account/me" && request.method === "GET") {
+        return await getAccountMe(request, env);
+      }
+      if (pathname === "/api/account/tickets" && request.method === "GET") {
+        return await listAccountTickets(request, env);
+      }
+      if (pathname === "/api/account/logout" && request.method === "POST") {
+        return logoutAccount(request);
+      }
+      if (pathname === "/internal/v1/user-summary") {
+        if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+        return await getInternalUserSummary(request, url, env);
+      }
+
       if (pathname === PUBLIC_TICKET_PATH) {
         if (request.method === "OPTIONS") {
           const originError = validatePublicOrigin(request, env);
@@ -46,7 +71,7 @@ export default {
         if (accessError) return accessError;
       }
 
-      if (pathname === "/" && request.method === "GET") {
+      if ((pathname === "/" || pathname === "/auth/callback") && request.method === "GET") {
         return customerPortalPage();
       }
       if (pathname === "/admin" && request.method === "GET") {
@@ -83,7 +108,7 @@ async function listTickets(env) {
     return json({ error: "Ticket database is not configured" }, 503);
   }
   const { results } = await env.SUPPORT_DB.prepare(
-    "SELECT id, customer_name, reporter_email, category, target_url, subject, body, status, created_at FROM tickets ORDER BY created_at DESC LIMIT 100"
+    "SELECT id, customer_name, reporter_email, reporter_type, vz_username, category, target_url, subject, body, status, created_at FROM tickets ORDER BY created_at DESC LIMIT 100"
   ).all();
   return json({ tickets: results });
 }
@@ -111,9 +136,13 @@ async function createPublicTicket(request, env) {
   if (originError) return publicCorsResponse(request, env, originError);
 
   const payload = await readJson(request);
+  const account = await getAccountSession(request, env);
   const ticket = {
-    customerName: requiredText(payload.customerName, "customerName", 120),
-    reporterEmail: requiredEmail(payload.reporterEmail),
+    customerName: account?.name || requiredText(payload.customerName, "customerName", 120),
+    reporterEmail: account?.email || requiredEmail(payload.reporterEmail),
+    reporterType: account ? "vz_account" : "public",
+    vzUserSub: account?.sub || null,
+    vzUsername: account?.username || null,
     category: optionalCategory(payload.category),
     targetUrl: optionalUrl(payload.targetUrl),
     subject: requiredText(payload.subject, "subject", 200),
@@ -192,17 +221,358 @@ async function getPublicTicketStatus(url, env) {
 function insertTicket(database, ticket) {
   return database
     .prepare(
-      "INSERT INTO tickets (customer_name, reporter_email, category, target_url, subject, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+      "INSERT INTO tickets (customer_name, reporter_email, reporter_type, vz_user_sub, vz_username, category, target_url, subject, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
     )
     .bind(
       ticket.customerName,
       ticket.reporterEmail,
+      ticket.reporterType || "public",
+      ticket.vzUserSub || null,
+      ticket.vzUsername || null,
       ticket.category || "general",
       ticket.targetUrl,
       ticket.subject,
       ticket.body
     )
     .run();
+}
+
+async function startVzLogin(env) {
+  if (!env.OIDC_SESSION_SECRET) {
+    return new Response("Login Akun VZ sedang belum tersedia.", {
+      status: 503,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+
+  try {
+    const metadata = await loadOidcMetadata();
+    const verifier = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
+    const challenge = base64UrlEncode(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))
+    );
+    const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
+    const nonce = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
+    const stateCookie = await signCookiePayload(
+      { state, verifier, nonce, exp: Math.floor(Date.now() / 1000) + 600 },
+      env.OIDC_SESSION_SECRET
+    );
+    const authorizeUrl = new URL(metadata.authorization_endpoint);
+    authorizeUrl.search = new URLSearchParams({
+      response_type: "code",
+      client_id: OIDC_CLIENT_ID,
+      redirect_uri: OIDC_REDIRECT_URI,
+      scope: "openid profile email",
+      state,
+      nonce,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    }).toString();
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: authorizeUrl.toString(),
+        "Set-Cookie": `${OIDC_STATE_COOKIE}=${stateCookie}; Path=/auth/callback; HttpOnly; Secure; SameSite=Lax; Max-Age=600`,
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch (error) {
+    console.error("VZ Account sign-in could not start", error);
+    return new Response("Login Akun VZ belum dapat dimulai. Silakan coba kembali.", {
+      status: 502,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+}
+
+async function completeVzLogin(request, env, url) {
+  const clearStateCookie = `${OIDC_STATE_COOKIE}=; Path=/auth/callback; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+  if (!env.OIDC_SESSION_SECRET) return Response.redirect(`${url.origin}/?login=unavailable`, 302);
+
+  const stateCookie = readCookie(request, OIDC_STATE_COOKIE);
+  const state = stateCookie
+    ? await verifyCookiePayload(stateCookie, env.OIDC_SESSION_SECRET)
+    : null;
+  const callbackState = url.searchParams.get("state") || "";
+  const code = url.searchParams.get("code") || "";
+  if (!state || state.exp < Math.floor(Date.now() / 1000) || !constantTimeEqualString(state.state, callbackState) || !code) {
+    return new Response(null, {
+      status: 302,
+      headers: { Location: `${url.origin}/?login=failed`, "Set-Cookie": clearStateCookie, "Cache-Control": "no-store" },
+    });
+  }
+
+  try {
+    const metadata = await loadOidcMetadata();
+    const tokenResponse = await fetch(metadata.token_endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: OIDC_CLIENT_ID,
+        redirect_uri: OIDC_REDIRECT_URI,
+        code_verifier: state.verifier,
+      }),
+    });
+    if (!tokenResponse.ok) throw new Error("Authorization code exchange failed");
+    const tokens = await tokenResponse.json();
+    if (typeof tokens.access_token !== "string" || typeof tokens.id_token !== "string") {
+      throw new Error("OIDC token response is incomplete");
+    }
+    const idClaims = await verifyIdToken(tokens.id_token, metadata, state.nonce);
+
+    const userInfoResponse = await fetch(metadata.userinfo_endpoint, {
+      headers: { Authorization: `Bearer ${tokens.access_token}`, Accept: "application/json" },
+    });
+    if (!userInfoResponse.ok) throw new Error("OIDC user profile could not be verified");
+    const user = await userInfoResponse.json();
+    if (
+      typeof user.sub !== "string" ||
+      user.sub !== idClaims.sub ||
+      typeof user.email !== "string" ||
+      user.email !== idClaims.email ||
+      idClaims.email_verified !== true
+    ) {
+      throw new Error("OIDC user profile is incomplete");
+    }
+    if (userInfoResponse.url && new URL(userInfoResponse.url).origin !== OIDC_ISSUER) {
+      throw new Error("OIDC issuer mismatch");
+    }
+
+    const sessionCookie = await signCookiePayload(
+      {
+        sub: requiredText(user.sub, "sub", 255),
+        username: optionalText(user.preferred_username, 80) || "",
+        name: requiredText(
+          (typeof user.name === "string" && user.name.trim()) || user.preferred_username || user.email,
+          "name",
+          120
+        ),
+        email: requiredEmail(user.email),
+        exp: Math.floor(Date.now() / 1000) + 8 * 60 * 60,
+      },
+      env.OIDC_SESSION_SECRET
+    );
+    const headers = new Headers({
+      Location: `${url.origin}/`,
+      "Cache-Control": "no-store",
+    });
+    headers.append(
+      "Set-Cookie",
+      `${ACCOUNT_SESSION_COOKIE}=${sessionCookie}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=28800`
+    );
+    headers.append("Set-Cookie", clearStateCookie);
+    return new Response(null, {
+      status: 302,
+      headers,
+    });
+  } catch (error) {
+    console.error("VZ Account sign-in could not be completed", error);
+    return new Response(null, {
+      status: 302,
+      headers: { Location: `${url.origin}/?login=failed`, "Set-Cookie": clearStateCookie, "Cache-Control": "no-store" },
+    });
+  }
+}
+
+async function loadOidcMetadata() {
+  const response = await fetch(`${OIDC_ISSUER}/.well-known/openid-configuration`, {
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) throw new Error("OIDC discovery failed");
+  const metadata = await response.json();
+  if (metadata.issuer !== OIDC_ISSUER) throw new Error("OIDC issuer mismatch");
+  for (const endpoint of [metadata.authorization_endpoint, metadata.token_endpoint, metadata.userinfo_endpoint, metadata.jwks_uri]) {
+    if (typeof endpoint !== "string" || new URL(endpoint).origin !== OIDC_ISSUER) {
+      throw new Error("OIDC endpoint is not trusted");
+    }
+  }
+  return metadata;
+}
+
+async function verifyIdToken(token, metadata, expectedNonce) {
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new Error("OIDC ID token is invalid");
+  const header = JSON.parse(new TextDecoder().decode(decodeBase64Url(parts[0])));
+  const claims = JSON.parse(new TextDecoder().decode(decodeBase64Url(parts[1])));
+  if (header.alg !== "ES256" || typeof header.kid !== "string") {
+    throw new Error("OIDC ID token algorithm is not accepted");
+  }
+  const keysResponse = await fetch(metadata.jwks_uri, { headers: { Accept: "application/json" } });
+  if (!keysResponse.ok) throw new Error("OIDC signing keys are unavailable");
+  const keySet = await keysResponse.json();
+  const jwk = Array.isArray(keySet.keys)
+    ? keySet.keys.find((candidate) => candidate.kid === header.kid && candidate.kty === "EC" && candidate.crv === "P-256")
+    : null;
+  if (!jwk) throw new Error("OIDC signing key was not found");
+  const publicKey = await crypto.subtle.importKey(
+    "jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]
+  );
+  const validSignature = await crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" },
+    publicKey,
+    decodeBase64Url(parts[2]),
+    new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
+  );
+  const now = Math.floor(Date.now() / 1000);
+  const audienceValid = Array.isArray(claims.aud)
+    ? claims.aud.includes(OIDC_CLIENT_ID)
+    : claims.aud === OIDC_CLIENT_ID;
+  if (
+    !validSignature ||
+    claims.iss !== OIDC_ISSUER ||
+    !audienceValid ||
+    typeof claims.exp !== "number" ||
+    claims.exp <= now ||
+    (typeof claims.nbf === "number" && claims.nbf > now) ||
+    typeof claims.sub !== "string" ||
+    !constantTimeEqualString(String(claims.nonce || ""), expectedNonce)
+  ) {
+    throw new Error("OIDC ID token could not be verified");
+  }
+  return claims;
+}
+
+async function getAccountSession(request, env) {
+  if (!env.OIDC_SESSION_SECRET) return null;
+  const cookie = readCookie(request, ACCOUNT_SESSION_COOKIE);
+  if (!cookie) return null;
+  const session = await verifyCookiePayload(cookie, env.OIDC_SESSION_SECRET);
+  if (!session || session.exp <= Math.floor(Date.now() / 1000)) return null;
+  return session;
+}
+
+async function getAccountMe(request, env) {
+  const session = await getAccountSession(request, env);
+  if (!session) return json({ authenticated: false, user: null }, 200);
+  return json({
+    authenticated: true,
+    user: { sub: session.sub, username: session.username, name: session.name, email: session.email },
+  });
+}
+
+async function listAccountTickets(request, env) {
+  const session = await getAccountSession(request, env);
+  if (!session) return json({ error: "Akun VZ login required" }, 401);
+  if (!env.SUPPORT_DB) return json({ error: "Ticket database is not configured" }, 503);
+  const { results } = await env.SUPPORT_DB.prepare(
+    "SELECT id, category, subject, status, created_at FROM tickets WHERE vz_user_sub = ?1 OR lower(reporter_email) = lower(?2) ORDER BY created_at DESC LIMIT 100"
+  ).bind(session.sub, session.email).all();
+  return json({ tickets: results });
+}
+
+function logoutAccount(request) {
+  const origin = request.headers.get("origin");
+  if (origin && origin !== new URL(request.url).origin) return json({ error: "Origin is not allowed" }, 403);
+  return json({ ok: true }, 200, {
+    "Set-Cookie": `${ACCOUNT_SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`,
+  });
+}
+
+async function getInternalUserSummary(request, url, env) {
+  const providedSecret = request.headers.get("X-VZ-Internal-Secret") || "";
+  if (!env.INTERNAL_RPC_SECRET || !constantTimeEqualString(providedSecret, env.INTERNAL_RPC_SECRET)) {
+    return json({ error: "Unauthorized" }, 401);
+  }
+  if (url.searchParams.get("serviceId") !== "support" || url.searchParams.get("domain") !== "support.vz.gay") {
+    return json({ error: "Invalid service" }, 400);
+  }
+  if (!env.SUPPORT_DB) return json({ error: "Ticket database is not configured" }, 503);
+
+  const userSub = request.headers.get("X-VZ-User-Sub")?.trim() || request.headers.get("X-VZ-Legacy-Sub")?.trim() || "";
+  const userEmail = request.headers.get("X-VZ-User-Email")?.trim() || "";
+  const vzMail = request.headers.get("X-VZ-Mail")?.trim() || request.headers.get("X-VZ-User-VzMail")?.trim() || "";
+  if (!userSub && !userEmail && !vzMail) return json({ error: "User identity is required" }, 400);
+
+  const row = await env.SUPPORT_DB.prepare(
+    "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END), 0) AS open_count, COALESCE(SUM(CASE WHEN status = 'closed' THEN 1 ELSE 0 END), 0) AS closed_count, MAX(created_at) AS last_activity FROM tickets WHERE vz_user_sub = ?1 OR lower(reporter_email) IN (lower(?2), lower(?3))"
+  ).bind(userSub, userEmail, vzMail).first();
+  const total = Number(row?.total || 0);
+  const openCount = Number(row?.open_count || 0);
+  const closedCount = Number(row?.closed_count || 0);
+  const summaryId = total
+    ? `${openCount} tiket bantuan terbuka · ${closedCount} selesai`
+    : "Belum ada tiket bantuan aktif";
+  const summaryEn = total
+    ? `${openCount} open support ticket${openCount === 1 ? "" : "s"} · ${closedCount} closed`
+    : "No active support tickets";
+  return json({
+    ok: true,
+    serviceId: "support",
+    hasActivity: total > 0,
+    summaryId,
+    summaryEn,
+    highlights: [
+      { labelId: "Tiket terbuka", labelEn: "Open tickets", value: String(openCount) },
+      { labelId: "Tiket selesai", labelEn: "Closed tickets", value: String(closedCount) },
+    ],
+    lastActivityAt: toIsoTimestamp(row?.last_activity),
+  });
+}
+
+function toIsoTimestamp(value) {
+  if (typeof value !== "string" || !value) return null;
+  const timestamp = new Date(value.includes("T") ? value : `${value.replace(" ", "T")}Z`);
+  return Number.isNaN(timestamp.getTime()) ? null : timestamp.toISOString();
+}
+
+function readCookie(request, name) {
+  const cookieHeader = request.headers.get("cookie") || "";
+  for (const part of cookieHeader.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0 || part.slice(0, separator).trim() !== name) continue;
+    return part.slice(separator + 1).trim();
+  }
+  return "";
+}
+
+async function signCookiePayload(payload, secret) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await getCookieEncryptionKey(secret);
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv },
+      key,
+      new TextEncoder().encode(JSON.stringify(payload))
+    )
+  );
+  return `${base64UrlEncode(iv)}.${base64UrlEncode(ciphertext)}`;
+}
+
+async function verifyCookiePayload(value, secret) {
+  const parts = value.split(".");
+  if (parts.length !== 2) return null;
+  try {
+    const plaintext = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: decodeBase64Url(parts[0]) },
+      await getCookieEncryptionKey(secret),
+      decodeBase64Url(parts[1])
+    );
+    return JSON.parse(new TextDecoder().decode(plaintext));
+  } catch {
+    return null;
+  }
+}
+
+async function getCookieEncryptionKey(secret) {
+  const keyMaterial = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
+  return crypto.subtle.importKey("raw", keyMaterial, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+function base64UrlEncode(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function constantTimeEqualString(left, right) {
+  let difference = left.length ^ right.length;
+  const length = Math.max(left.length, right.length);
+  for (let index = 0; index < length; index += 1) {
+    difference |= (left.charCodeAt(index) || 0) ^ (right.charCodeAt(index) || 0);
+  }
+  return difference === 0;
 }
 
 async function closeTicket(id, env) {
@@ -544,6 +914,15 @@ function customerPortalPage() {
       body { margin: 0; min-height: 100vh; }
       header { color: white; background: linear-gradient(120deg, #10263e, #174f65 60%, #415b92); padding: 48px max(24px, calc((100vw - 1060px) / 2)); }
       header p { max-width: 650px; margin: 10px 0 0; color: #d3e2ef; line-height: 1.6; }
+      .header-links, .account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 18px; }
+      .header-links a { color: #fff; font-size: .88rem; font-weight: 650; }
+      .account-panel { margin: 18px 0 22px; padding: 14px; border-left: 3px solid #287d70; background: #f2f8f6; }
+      .account-panel p { margin: 0; color: #516276; font-size: .88rem; line-height: 1.5; }
+      .account-panel a { color: #145f62; font-weight: 700; }
+      .account-actions button { padding: 8px 12px; font-size: .84rem; }
+      .account-ticket { padding: 11px 0; border-top: 1px solid #e1e7ef; }
+      .account-ticket strong { display: block; font-size: .9rem; }
+      .account-ticket span { color: #66748a; font-size: .8rem; }
       .eyebrow { color: #9de2d1; font-size: .76rem; font-weight: 750; letter-spacing: .14em; text-transform: uppercase; }
       h1 { margin: 8px 0 0; font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.04em; }
       main { max-width: 1060px; margin: -22px auto 48px; padding: 0 20px; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(280px, .8fr); gap: 20px; align-items: start; }
@@ -577,11 +956,23 @@ function customerPortalPage() {
       <div class="eyebrow">VZ Ecosystem · Customer Care</div>
       <h1>Pusat Bantuan VZ</h1>
       <p>Hubungi tim Customer Support VZ atau cek status tiket Anda menggunakan nomor referensi dan email yang digunakan saat mengirim tiket.</p>
+      <nav class="header-links" aria-label="Layanan VZ">
+        <a href="https://myaccount.vz.gay">Kelola Akun VZ</a>
+        <a href="https://vz.gay">vz.gay</a>
+        <a href="/auth/login">Masuk dengan Akun VZ</a>
+      </nav>
     </header>
     <main>
       <section aria-labelledby="create-heading">
         <h2 id="create-heading">Hubungi CS &amp; Bantuan VZ</h2>
         <p class="intro">Ceritakan kendala atau laporan Anda. Nomor referensi tiket akan ditampilkan setelah tiket berhasil disimpan.</p>
+        <div class="account-panel" id="account-panel">
+          <p id="account-message">Anda dapat mengirim tiket sebagai pengunjung umum, atau masuk untuk mengisi data otomatis dan melihat tiket akun Anda.</p>
+          <div class="account-actions">
+            <a id="account-login" href="/auth/login">Masuk dengan Akun VZ</a>
+            <button id="account-logout" class="hidden" type="button">Keluar</button>
+          </div>
+        </div>
         <form id="ticket-form">
           <label for="customer-name">Nama</label>
           <input id="customer-name" name="customerName" maxlength="120" autocomplete="name" required>
@@ -620,9 +1011,13 @@ function customerPortalPage() {
           <p id="lookup-message" class="message" role="status" aria-live="polite"></p>
         </form>
         <article id="ticket-result" class="result hidden" aria-live="polite"></article>
+        <div id="account-tickets" class="hidden" aria-live="polite">
+          <h2 style="margin-top:24px">Tiket Akun VZ</h2>
+          <div id="account-ticket-list"></div>
+        </div>
       </section>
     </main>
-    <footer>For urgent safety concerns, use the appropriate emergency reporting channel. <a href="https://vz.gay">Return to vz.gay</a></footer>
+    <footer>For urgent safety concerns, use the appropriate emergency reporting channel. <a href="https://myaccount.vz.gay">Kelola Akun VZ</a> · <a href="https://vz.gay">vz.gay</a></footer>
     <script>
       const ticketForm = document.getElementById("ticket-form");
       const submitButton = document.getElementById("submit-ticket");
@@ -631,6 +1026,68 @@ function customerPortalPage() {
       const lookupButton = document.getElementById("lookup-button");
       const lookupMessage = document.getElementById("lookup-message");
       const ticketResult = document.getElementById("ticket-result");
+      const accountMessage = document.getElementById("account-message");
+      const accountLogin = document.getElementById("account-login");
+      const accountLogout = document.getElementById("account-logout");
+      const accountTickets = document.getElementById("account-tickets");
+      const accountTicketList = document.getElementById("account-ticket-list");
+      let signedInUser = null;
+
+      async function loadAccountTickets() {
+        if (!signedInUser) return;
+        try {
+          const response = await fetch("/api/account/tickets", { headers: { Accept: "application/json" } });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || "Tiket akun tidak dapat dimuat.");
+          accountTicketList.replaceChildren();
+          if (!result.tickets.length) {
+            accountTicketList.append(document.createTextNode("Belum ada tiket dari akun ini."));
+          } else {
+            for (const ticket of result.tickets) {
+              const row = document.createElement("div");
+              row.className = "account-ticket";
+              const title = document.createElement("strong");
+              title.textContent = ticket.subject;
+              const meta = document.createElement("span");
+              const year = String(ticket.created_at || "").slice(0, 4);
+              meta.textContent = "VZ-" + year + "-" + String(ticket.id).padStart(6, "0") + " · " + String(ticket.status).toUpperCase() + " · " + (ticket.created_at || "");
+              row.append(title, meta);
+              accountTicketList.append(row);
+            }
+          }
+          accountTickets.classList.remove("hidden");
+        } catch (error) {
+          accountTicketList.textContent = error.message || "Tiket akun tidak dapat dimuat.";
+          accountTickets.classList.remove("hidden");
+        }
+      }
+
+      async function loadAccountSession() {
+        const loginIssue = new URLSearchParams(window.location.search).get("login");
+        if (loginIssue) {
+          showMessage(document.getElementById("submit-message"), "Login Akun VZ belum berhasil. Silakan coba kembali.", true);
+          window.history.replaceState({}, "", window.location.pathname);
+        }
+        try {
+          const response = await fetch("/api/account/me", { headers: { Accept: "application/json" } });
+          const result = await response.json();
+          if (!result.authenticated || !result.user) return;
+          signedInUser = result.user;
+          document.getElementById("customer-name").value = result.user.name;
+          document.getElementById("reporter-email").value = result.user.email;
+          document.getElementById("customer-name").readOnly = true;
+          document.getElementById("reporter-email").readOnly = true;
+          accountMessage.textContent = "Masuk sebagai " + result.user.name + (result.user.username ? " (@" + result.user.username + ")" : "") + ". Tiket baru akan ditautkan ke Akun VZ Anda.";
+          accountLogin.classList.add("hidden");
+          accountLogout.classList.remove("hidden");
+          await loadAccountTickets();
+        } catch {}
+      }
+
+      accountLogout.addEventListener("click", async () => {
+        await fetch("/api/account/logout", { method: "POST" });
+        window.location.reload();
+      });
 
       const requestedReference = new URLSearchParams(window.location.search).get("ref");
       if (requestedReference && /^VZ-\d{4}-\d{6}$/.test(requestedReference)) {
@@ -686,6 +1143,11 @@ function customerPortalPage() {
           }
           showMessage(submitMessage, "Tiket berhasil dikirim. Nomor referensi: " + result.ticket.reference);
           ticketForm.reset();
+          if (signedInUser) {
+            document.getElementById("customer-name").value = signedInUser.name;
+            document.getElementById("reporter-email").value = signedInUser.email;
+            await loadAccountTickets();
+          }
         } catch (error) {
           showMessage(submitMessage, error.message || "Tiket gagal dikirim. Silakan coba kembali.", true);
         } finally {
@@ -731,6 +1193,8 @@ function customerPortalPage() {
           lookupButton.disabled = false;
         }
       });
+
+      loadAccountSession();
     </script>
   </body>
 </html>`;
@@ -781,6 +1245,8 @@ function technicianPage() {
       .badge { display: inline-flex; align-items: center; padding: 4px 9px; border-radius: 999px; background: #edf2f7; color: #34445a; font-size: .75rem; font-weight: 750; }
       .badge-open { background: #e6f4ef; color: #17664e; }
       .badge-closed { background: #eef0f3; color: #596579; }
+      .badge-vz-account { background: #dcefe9; color: #145f4d; }
+      .badge-public { background: #e8edf5; color: #40536c; }
       .ticket button { padding: 6px 10px; background: #eef4f7; color: #24485b; font-size: .8rem; }
       .ticket button:disabled { color: #667; }
       .empty { color: #68758a; text-align: center; padding: 28px 8px; }
@@ -868,7 +1334,10 @@ function technicianPage() {
             "badge",
             String(ticket.category || "general").toUpperCase()
           );
-          badges.append(statusBadge, categoryBadge);
+          const reporterBadge = ticket.reporter_type === "vz_account"
+            ? makeTextElement("span", "badge badge-vz-account", "VZ ACCOUNT" + (ticket.vz_username ? " (@" + ticket.vz_username + ")" : ""))
+            : makeTextElement("span", "badge badge-public", "PUBLIC / UMUM");
+          badges.append(statusBadge, categoryBadge, reporterBadge);
           card.append(heading);
           card.append(badges);
           card.append(makeTextElement("div", "ticket-meta", "Customer: " + (ticket.customer_name || "Unknown")));
@@ -972,13 +1441,14 @@ function technicianPage() {
   });
 }
 
-function json(value, status = 200) {
+function json(value, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(value), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
+      ...extraHeaders,
     },
   });
 }

@@ -15,10 +15,16 @@ npx wrangler d1 create vz_support_db
 
 Copy the ID returned by Cloudflare into the `d1_databases` section of `apps/support-worker/wrangler.jsonc`. Replace its `REPLACE_WITH_...` placeholder. Never reuse IDs from the upstream CRM clone.
 
-Apply the schema:
+For a new database, apply the schema:
 
 ```sh
 npm run db:apply:support
+```
+
+For an existing database, apply the additive reporter-identity migration once instead. Run it before deploying the Worker version that reads the new columns:
+
+```sh
+npm run db:migrate:support
 ```
 
 ## 2. Configure staff authentication
@@ -55,7 +61,22 @@ The portal integration prompt documents the request and response shape. A succes
 }
 ```
 
-## 4. Bind domain and deploy
+## 4. Configure optional VZ Account login and dashboard summary
+
+The public portal remains usable without signing in. The optional OIDC client is `vzsupport`, with the registered callback `https://support.vz.gay/auth/callback` and scopes `openid profile email`. The Worker uses authorization-code flow with PKCE S256, validates the ES256 ID-token signature against the issuer JWKS, and checks issuer, audience, expiry, nonce, and verified email before issuing an encrypted HttpOnly session cookie. OAuth credentials and session tokens are never stored in browser storage.
+
+Set two independent Worker secrets. Use strong, randomly generated values and configure the same `INTERNAL_RPC_SECRET` on the `vzdashboard` Worker. Do not put either value in `wrangler.jsonc` or commit `.dev.vars`:
+
+```sh
+npx wrangler secret put OIDC_SESSION_SECRET --config apps/support-worker/wrangler.jsonc
+npx wrangler secret put INTERNAL_RPC_SECRET --config apps/support-worker/wrangler.jsonc
+```
+
+The dashboard calls `GET /internal/v1/user-summary?serviceId=support&domain=support.vz.gay` through its `VZSUPPORT` service binding and forwards the four `X-VZ-*` identity headers. The route rejects incorrect secrets and runs only a parameterized SELECT. Register/configure the matching `VZSUPPORT` binding in the dashboard Worker when that service is ready to deploy.
+
+For local development, put these names in the ignored `apps/support-worker/.dev.vars` file. OIDC callback testing requires the production callback hostname to be available; automated tests mock the accounts issuer.
+
+## 5. Bind domain and deploy
 
 The Wrangler config declares `support.vz.gay` as a custom domain. Ensure the zone is active in the same Cloudflare account, then run:
 
