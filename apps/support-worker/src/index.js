@@ -909,28 +909,32 @@ function customerPortalPage() {
     <title>VZ Support · Customer Help Center</title>
     <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
     <style>
-      :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, sans-serif; color: #172033; background: #f3f6fb; }
+      :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, sans-serif; color: var(--text-color); background: var(--page-bg); --page-bg: #f3f6fb; --text-color: #172033; --surface: #fff; --surface-border: #e1e7ef; --muted-color: #66748a; --input-bg: #fff; --input-border: #cbd5e1; --panel-bg: #f2f8f6; --panel-text: #516276; --panel-link: #145f62; --result-bg: #f7fafc; --result-border: #dce5ec; --footer-color: #758197; --footer-link: #315a76; --ticket-border: #e1e7ef; --surface-shadow: #15345112; --status-bg: #e6f4ef; --status-color: #17664e; }
+      :root[data-theme="dark"] { color-scheme: dark; --page-bg: #111a22; --text-color: #e4edf1; --surface: #1c2932; --surface-border: #344650; --muted-color: #a6b8c2; --input-bg: #14212a; --input-border: #455963; --panel-bg: #1c3735; --panel-text: #c1d5cf; --panel-link: #87d6c9; --result-bg: #15232c; --result-border: #354852; --footer-color: #a5b4bc; --footer-link: #b7dce5; --ticket-border: #344650; --surface-shadow: #0005; --status-bg: #21463b; --status-color: #a6e2c9; }
       * { box-sizing: border-box; }
       body { margin: 0; min-height: 100vh; }
       header { color: white; background: linear-gradient(120deg, #10263e, #174f65 60%, #415b92); padding: 48px max(24px, calc((100vw - 1060px) / 2)); }
       header p { max-width: 650px; margin: 10px 0 0; color: #d3e2ef; line-height: 1.6; }
       .header-links, .account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 18px; }
       .header-links a { color: #fff; font-size: .88rem; font-weight: 650; }
-      .account-panel { margin: 18px 0 22px; padding: 14px; border-left: 3px solid #287d70; background: #f2f8f6; }
-      .account-panel p { margin: 0; color: #516276; font-size: .88rem; line-height: 1.5; }
-      .account-panel a { color: #145f62; font-weight: 700; }
+      .theme-switch { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid #ffffff70; border-radius: 8px; background: #10263e55; }
+      .theme-switch button { padding: 6px 9px; border-radius: 5px; color: #fff; background: transparent; font-size: .78rem; }
+      .theme-switch button[aria-pressed="true"] { color: #10263e; background: #fff; }
+      .account-panel { margin: 18px 0 22px; padding: 14px; border-left: 3px solid #287d70; background: var(--panel-bg); }
+      .account-panel p { margin: 0; color: var(--panel-text); font-size: .88rem; line-height: 1.5; }
+      .account-panel a { color: var(--panel-link); font-weight: 700; }
       .account-actions button { padding: 8px 12px; font-size: .84rem; }
-      .account-ticket { padding: 11px 0; border-top: 1px solid #e1e7ef; }
+      .account-ticket { padding: 11px 0; border-top: 1px solid var(--ticket-border); }
       .account-ticket strong { display: block; font-size: .9rem; }
-      .account-ticket span { color: #66748a; font-size: .8rem; }
+      .account-ticket span { color: var(--muted-color); font-size: .8rem; }
       .eyebrow { color: #9de2d1; font-size: .76rem; font-weight: 750; letter-spacing: .14em; text-transform: uppercase; }
       h1 { margin: 8px 0 0; font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.04em; }
       main { max-width: 1060px; margin: -22px auto 48px; padding: 0 20px; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(280px, .8fr); gap: 20px; align-items: start; }
-      section { background: white; border: 1px solid #e1e7ef; border-radius: 16px; padding: clamp(20px, 4vw, 30px); box-shadow: 0 12px 35px #15345112; }
+      section { background: var(--surface); border: 1px solid var(--surface-border); border-radius: 16px; padding: clamp(20px, 4vw, 30px); box-shadow: 0 12px 35px var(--surface-shadow); }
       h2 { margin: 0; font-size: 1.2rem; letter-spacing: -.02em; }
-      .intro { color: #66748a; margin: 8px 0 20px; font-size: .92rem; line-height: 1.55; }
+      .intro { color: var(--muted-color); margin: 8px 0 20px; font-size: .92rem; line-height: 1.55; }
       label { display: block; margin: 14px 0 6px; font-size: .83rem; font-weight: 680; }
-      input, textarea, select { display: block; width: 100%; padding: 11px 12px; border: 1px solid #cbd5e1; border-radius: 9px; color: #172033; background: #fff; font: inherit; }
+      input, textarea, select { display: block; width: 100%; padding: 11px 12px; border: 1px solid var(--input-border); border-radius: 9px; color: var(--text-color); background: var(--input-bg); font: inherit; }
       input:focus, textarea:focus, select:focus { outline: 3px solid #2d8e7940; border-color: #287d70; }
       textarea { min-height: 130px; resize: vertical; }
       button { border: 0; border-radius: 9px; padding: 11px 16px; color: white; background: #176b70; font: inherit; font-weight: 700; cursor: pointer; }
@@ -940,13 +944,13 @@ function customerPortalPage() {
       .message { min-height: 1.4em; margin: 12px 0 0; color: #176b70; font-size: .88rem; line-height: 1.5; overflow-wrap: anywhere; }
       .message.error { color: #a23838; }
       .lookup { margin-top: 20px; }
-      .result { margin-top: 18px; padding: 16px; border: 1px solid #dce5ec; border-radius: 10px; background: #f7fafc; }
+      .result { margin-top: 18px; padding: 16px; border: 1px solid var(--result-border); border-radius: 10px; background: var(--result-bg); }
       .result h3 { margin: 0; font-size: 1rem; }
-      .result-meta { margin: 7px 0 12px; color: #66748a; font-size: .82rem; }
+      .result-meta { margin: 7px 0 12px; color: var(--muted-color); font-size: .82rem; }
       .result-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; font-size: .9rem; }
-      .status { display: inline-flex; padding: 4px 9px; border-radius: 999px; background: #e6f4ef; color: #17664e; font-size: .76rem; font-weight: 750; text-transform: uppercase; }
-      footer { max-width: 1060px; margin: 0 auto; padding: 0 20px 34px; color: #758197; font-size: .8rem; }
-      footer a { color: #315a76; }
+      .status { display: inline-flex; padding: 4px 9px; border-radius: 999px; background: var(--status-bg); color: var(--status-color); font-size: .76rem; font-weight: 750; text-transform: uppercase; }
+      footer { max-width: 1060px; margin: 0 auto; padding: 0 20px 34px; color: var(--footer-color); font-size: .8rem; }
+      footer a { color: var(--footer-link); }
       .hidden { display: none; }
       @media (max-width: 760px) { header { padding: 34px 22px 48px; } main { grid-template-columns: 1fr; margin-top: -20px; } }
     </style>
@@ -960,6 +964,11 @@ function customerPortalPage() {
         <a href="https://myaccount.vz.gay">Kelola Akun VZ</a>
         <a href="https://vz.gay">vz.gay</a>
         <a href="/auth/login">Masuk dengan Akun VZ</a>
+        <div class="theme-switch" role="group" aria-label="Tema tampilan">
+          <button type="button" data-theme-choice="light" aria-pressed="false">Terang</button>
+          <button type="button" data-theme-choice="dark" aria-pressed="false">Gelap</button>
+          <button type="button" data-theme-choice="system" aria-pressed="true">Sistem</button>
+        </div>
       </nav>
     </header>
     <main>
@@ -1031,7 +1040,40 @@ function customerPortalPage() {
       const accountLogout = document.getElementById("account-logout");
       const accountTickets = document.getElementById("account-tickets");
       const accountTicketList = document.getElementById("account-ticket-list");
+      const themeButtons = document.querySelectorAll("[data-theme-choice]");
+      const themeColor = document.querySelector('meta[name="theme-color"]');
+      const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+      const themeStorageKey = "vz-support-theme";
+      let selectedTheme = "system";
       let signedInUser = null;
+
+      try {
+        const savedTheme = localStorage.getItem(themeStorageKey);
+        if (["light", "dark", "system"].includes(savedTheme)) selectedTheme = savedTheme;
+      } catch {}
+
+      function applyTheme() {
+        const resolvedTheme = selectedTheme === "system"
+          ? (systemTheme.matches ? "dark" : "light")
+          : selectedTheme;
+        document.documentElement.dataset.theme = resolvedTheme;
+        themeColor.content = resolvedTheme === "dark" ? "#111a22" : "#10263e";
+        themeButtons.forEach((button) => {
+          button.setAttribute("aria-pressed", String(button.dataset.themeChoice === selectedTheme));
+        });
+      }
+
+      themeButtons.forEach((button) => {
+        button.addEventListener("click", () => {
+          selectedTheme = button.dataset.themeChoice;
+          try { localStorage.setItem(themeStorageKey, selectedTheme); } catch {}
+          applyTheme();
+        });
+      });
+      systemTheme.addEventListener("change", () => {
+        if (selectedTheme === "system") applyTheme();
+      });
+      applyTheme();
 
       async function loadAccountTickets() {
         if (!signedInUser) return;

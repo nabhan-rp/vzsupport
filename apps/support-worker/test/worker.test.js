@@ -201,6 +201,11 @@ test("public homepage serves customer ticket forms and reads the ref query witho
   assert.match(html, /Masuk dengan Akun VZ/);
   assert.match(html, /https:\/\/myaccount\.vz\.gay/);
   assert.match(html, /Tiket Akun VZ/);
+  assert.match(html, /data-theme-choice="light"/);
+  assert.match(html, /data-theme-choice="dark"/);
+  assert.match(html, /data-theme-choice="system"/);
+  assert.match(html, /prefers-color-scheme: dark/);
+  assert.match(html, /localStorage\.setItem\(themeStorageKey, selectedTheme\)/);
   assert.doesNotMatch(html, /Technician Console/);
 });
 
