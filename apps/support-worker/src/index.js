@@ -316,7 +316,18 @@ async function completeVzLogin(request, env, url) {
         code_verifier: state.verifier,
       }),
     });
-    if (!tokenResponse.ok) throw new Error("Authorization code exchange failed");
+    if (!tokenResponse.ok) {
+      const providerError = await tokenResponse.clone().text().catch(() => "");
+      let providerCode = "";
+      try {
+        providerCode = typeof (await tokenResponse.clone().json())?.error === "string"
+          ? (await tokenResponse.clone().json()).error
+          : "";
+      } catch {}
+      throw new Error(
+        `Authorization code exchange failed (${tokenResponse.status}${providerCode ? ` ${providerCode}` : ""}${providerError && !providerCode ? ` ${providerError.slice(0, 160)}` : ""})`
+      );
+    }
     const tokens = await tokenResponse.json();
     if (typeof tokens.access_token !== "string" || typeof tokens.id_token !== "string") {
       throw new Error("OIDC token response is incomplete");

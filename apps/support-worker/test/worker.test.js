@@ -271,6 +271,46 @@ test("OIDC discovery falls back after upstream 503", async (t) => {
   assert.equal(new URL(response.headers.get("Location")).origin, "https://accounts.vz.gay");
 });
 
+test("OIDC callback reports provider status and OAuth error code", async (t) => {
+  const secret = "test-account-session-secret";
+  const state = "callback-state-value";
+  const verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+  const nonce = "callback-nonce-value";
+  const stateCookie = await makeAccountCookie(
+    { state, verifier, nonce, exp: Math.floor(Date.now() / 1000) + 600 },
+    secret
+  );
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes(".well-known/openid-configuration")) {
+      return Response.json({
+        issuer: "https://accounts.vz.gay",
+        authorization_endpoint: "https://accounts.vz.gay/oauth/authorize",
+        token_endpoint: "https://accounts.vz.gay/oauth/token",
+        userinfo_endpoint: "https://accounts.vz.gay/oauth/userinfo",
+        jwks_uri: "https://accounts.vz.gay/.well-known/jwks.json",
+      });
+    }
+    if (url === "https://accounts.vz.gay/oauth/token") {
+      return Response.json({ error: "invalid_grant", error_description: "Code expired" }, { status: 400 });
+    }
+    throw new Error(`Unexpected callback request: ${url}`);
+  };
+  t.after(() => {
+    globalThis.fetch = previousFetch;
+  });
+
+  const response = await worker.fetch(
+    makeRequest(`/auth/callback?code=test-code&state=${encodeURIComponent(state)}`, {
+      headers: { Cookie: `vz_support_oidc_state=${stateCookie}` },
+    }),
+    { OIDC_SESSION_SECRET: secret }
+  );
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("Location"), "https://support.vz.gay/?login=failed");
+});
+
 test("OIDC callback verifies signed ID token and establishes an encrypted account session", async (t) => {
   const secret = "test-oidc-cookie-secret";
   const state = "callback-state-value";
