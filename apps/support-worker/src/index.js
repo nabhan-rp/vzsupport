@@ -246,7 +246,7 @@ async function startVzLogin(env) {
   }
 
   try {
-    const metadata = await loadOidcMetadata();
+    const metadata = await loadOidcMetadata(env);
     const verifier = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
     const challenge = base64UrlEncode(
       new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))
@@ -304,7 +304,7 @@ async function completeVzLogin(request, env, url) {
   }
 
   try {
-    const metadata = await loadOidcMetadata();
+    const metadata = await loadOidcMetadata(env);
     const tokenResponse = await fetchWithRetry(metadata.token_endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
@@ -315,7 +315,7 @@ async function completeVzLogin(request, env, url) {
         redirect_uri: OIDC_REDIRECT_URI,
         code_verifier: state.verifier,
       }),
-    });
+    }, env);
     if (!tokenResponse.ok) {
       const providerError = await tokenResponse.clone().text().catch(() => "");
       let providerCode = "";
@@ -332,11 +332,11 @@ async function completeVzLogin(request, env, url) {
     if (typeof tokens.access_token !== "string" || typeof tokens.id_token !== "string") {
       throw new Error("OIDC token response is incomplete");
     }
-    const idClaims = await verifyIdToken(tokens.id_token, metadata, state.nonce);
+    const idClaims = await verifyIdToken(tokens.id_token, metadata, state.nonce, env);
 
     const userInfoResponse = await fetchWithRetry(metadata.userinfo_endpoint, {
       headers: { Authorization: `Bearer ${tokens.access_token}`, Accept: "application/json" },
-    });
+    }, env);
     if (!userInfoResponse.ok) throw new Error("OIDC user profile could not be verified");
     const user = await userInfoResponse.json();
     if (
@@ -389,12 +389,12 @@ async function completeVzLogin(request, env, url) {
   }
 }
 
-async function loadOidcMetadata() {
+async function loadOidcMetadata(env) {
   let metadata;
   try {
     const response = await fetchWithRetry(`${OIDC_ISSUER}/.well-known/openid-configuration`, {
       headers: { Accept: "application/json" },
-    });
+    }, env);
     if (!response.ok) throw new Error(`OIDC discovery failed (${response.status})`);
     metadata = await response.json();
   } catch (error) {
@@ -416,11 +416,13 @@ async function loadOidcMetadata() {
   return metadata;
 }
 
-async function fetchWithRetry(url, init, attempts = 3) {
+async function fetchWithRetry(url, init, env, attempts = 3) {
   let lastError;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
-      const response = await fetch(url, init);
+      const response = env?.VZACCOUNTS
+        ? await env.VZACCOUNTS.fetch(new Request(url, init))
+        : await fetch(url, init);
       if (
         response.ok ||
         ![502, 522, 523, 524].includes(response.status) ||
@@ -437,7 +439,7 @@ async function fetchWithRetry(url, init, attempts = 3) {
   throw lastError || new Error("OIDC request failed");
 }
 
-async function verifyIdToken(token, metadata, expectedNonce) {
+async function verifyIdToken(token, metadata, expectedNonce, env) {
   const parts = token.split(".");
   if (parts.length !== 3) throw new Error("OIDC ID token is invalid");
   const header = JSON.parse(new TextDecoder().decode(decodeBase64Url(parts[0])));
@@ -445,7 +447,7 @@ async function verifyIdToken(token, metadata, expectedNonce) {
   if (header.alg !== "ES256" || typeof header.kid !== "string") {
     throw new Error("OIDC ID token algorithm is not accepted");
   }
-  const keysResponse = await fetchWithRetry(metadata.jwks_uri, { headers: { Accept: "application/json" } });
+  const keysResponse = await fetchWithRetry(metadata.jwks_uri, { headers: { Accept: "application/json" } }, env);
   if (!keysResponse.ok) throw new Error("OIDC signing keys are unavailable");
   const keySet = await keysResponse.json();
   const jwk = Array.isArray(keySet.keys)

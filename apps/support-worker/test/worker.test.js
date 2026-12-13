@@ -271,6 +271,42 @@ test("OIDC discovery falls back after upstream 503", async (t) => {
   assert.equal(new URL(response.headers.get("Location")).origin, "https://accounts.vz.gay");
 });
 
+test("OIDC discovery and token exchange use the vzaccounts service binding", async (t) => {
+  const secret = "test-service-binding-secret";
+  let boundRequests = 0;
+  const env = {
+    OIDC_SESSION_SECRET: secret,
+    VZACCOUNTS: {
+      async fetch(request) {
+        boundRequests += 1;
+        const url = new URL(request.url);
+        if (url.pathname === "/.well-known/openid-configuration") {
+          return Response.json({
+            issuer: "https://accounts.vz.gay",
+            authorization_endpoint: "https://accounts.vz.gay/oauth/authorize",
+            token_endpoint: "https://accounts.vz.gay/oauth/token",
+            userinfo_endpoint: "https://accounts.vz.gay/oauth/userinfo",
+            jwks_uri: "https://accounts.vz.gay/.well-known/jwks.json",
+          });
+        }
+        throw new Error(`Unexpected binding request: ${url.pathname}`);
+      },
+    },
+  };
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error("Public fetch should not be used when VZACCOUNTS is bound");
+  };
+  t.after(() => {
+    globalThis.fetch = previousFetch;
+  });
+
+  const response = await worker.fetch(makeRequest("/auth/login"), env);
+  assert.equal(response.status, 302);
+  assert.equal(boundRequests, 1);
+  assert.equal(new URL(response.headers.get("Location")).origin, "https://accounts.vz.gay");
+});
+
 test("OIDC callback reports provider status and OAuth error code", async (t) => {
   const secret = "test-account-session-secret";
   const state = "callback-state-value";

@@ -27,6 +27,13 @@
       "persist": true
     }
   },
+  "services": [
+    {
+      "binding": "VZACCOUNTS",
+      "service": "vzaccounts",
+      "environment": "production"
+    }
+  ],
   "d1_databases": [
     {
       "binding": "SUPPORT_DB",
