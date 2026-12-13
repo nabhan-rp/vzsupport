@@ -239,6 +239,38 @@ test("optional VZ login starts OIDC authorization with PKCE S256", async (t) => 
   assert.match(response.headers.get("Set-Cookie"), /HttpOnly; Secure; SameSite=Lax/);
 });
 
+test("OIDC discovery falls back to verified endpoints after upstream 522", async (t) => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("upstream timeout", { status: 522 });
+  t.after(() => {
+    globalThis.fetch = previousFetch;
+  });
+
+  const response = await worker.fetch(makeRequest("/auth/login"), {
+    OIDC_SESSION_SECRET: "test-session-secret",
+  });
+
+  assert.equal(response.status, 302);
+  const authorize = new URL(response.headers.get("Location"));
+  assert.equal(authorize.origin, "https://accounts.vz.gay");
+  assert.equal(authorize.pathname, "/oauth/authorize");
+});
+
+test("OIDC discovery falls back after upstream 503", async (t) => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("temporarily unavailable", { status: 503 });
+  t.after(() => {
+    globalThis.fetch = previousFetch;
+  });
+
+  const response = await worker.fetch(makeRequest("/auth/login"), {
+    OIDC_SESSION_SECRET: "test-session-secret",
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(new URL(response.headers.get("Location")).origin, "https://accounts.vz.gay");
+});
+
 test("OIDC callback verifies signed ID token and establishes an encrypted account session", async (t) => {
   const secret = "test-oidc-cookie-secret";
   const state = "callback-state-value";

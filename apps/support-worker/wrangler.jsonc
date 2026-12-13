@@ -4,6 +4,7 @@
   "main": "src/index.js",
   "compatibility_date": "2025-11-21",
   "workers_dev": true,
+  "preview_urls": true,
   "routes": [
     {
       "pattern": "support.vz.gay",

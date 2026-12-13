@@ -277,7 +277,8 @@ async function startVzLogin(env) {
       },
     });
   } catch (error) {
-    console.error("VZ Account sign-in could not start", error);
+    const diagnostic = error instanceof Error ? error.message : String(error);
+    console.error(`VZ Account sign-in could not start: ${diagnostic}`);
     return new Response("Login Akun VZ belum dapat dimulai. Silakan coba kembali.", {
       status: 502,
       headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
@@ -304,7 +305,7 @@ async function completeVzLogin(request, env, url) {
 
   try {
     const metadata = await loadOidcMetadata();
-    const tokenResponse = await fetch(metadata.token_endpoint, {
+    const tokenResponse = await fetchWithRetry(metadata.token_endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: new URLSearchParams({
@@ -322,7 +323,7 @@ async function completeVzLogin(request, env, url) {
     }
     const idClaims = await verifyIdToken(tokens.id_token, metadata, state.nonce);
 
-    const userInfoResponse = await fetch(metadata.userinfo_endpoint, {
+    const userInfoResponse = await fetchWithRetry(metadata.userinfo_endpoint, {
       headers: { Authorization: `Bearer ${tokens.access_token}`, Accept: "application/json" },
     });
     if (!userInfoResponse.ok) throw new Error("OIDC user profile could not be verified");
@@ -368,7 +369,8 @@ async function completeVzLogin(request, env, url) {
       headers,
     });
   } catch (error) {
-    console.error("VZ Account sign-in could not be completed", error);
+    const diagnostic = error instanceof Error ? error.message : String(error);
+    console.error(`VZ Account sign-in could not be completed: ${diagnostic}`);
     return new Response(null, {
       status: 302,
       headers: { Location: `${url.origin}/?login=failed`, "Set-Cookie": clearStateCookie, "Cache-Control": "no-store" },
@@ -377,11 +379,23 @@ async function completeVzLogin(request, env, url) {
 }
 
 async function loadOidcMetadata() {
-  const response = await fetch(`${OIDC_ISSUER}/.well-known/openid-configuration`, {
-    headers: { Accept: "application/json" },
-  });
-  if (!response.ok) throw new Error("OIDC discovery failed");
-  const metadata = await response.json();
+  let metadata;
+  try {
+    const response = await fetchWithRetry(`${OIDC_ISSUER}/.well-known/openid-configuration`, {
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) throw new Error(`OIDC discovery failed (${response.status})`);
+    metadata = await response.json();
+  } catch (error) {
+    console.error(`VZ Account OIDC discovery unavailable, using verified endpoints: ${error instanceof Error ? error.message : String(error)}`);
+    metadata = {
+      issuer: OIDC_ISSUER,
+      authorization_endpoint: `${OIDC_ISSUER}/oauth/authorize`,
+      token_endpoint: `${OIDC_ISSUER}/oauth/token`,
+      userinfo_endpoint: `${OIDC_ISSUER}/oauth/userinfo`,
+      jwks_uri: `${OIDC_ISSUER}/.well-known/jwks.json`,
+    };
+  }
   if (metadata.issuer !== OIDC_ISSUER) throw new Error("OIDC issuer mismatch");
   for (const endpoint of [metadata.authorization_endpoint, metadata.token_endpoint, metadata.userinfo_endpoint, metadata.jwks_uri]) {
     if (typeof endpoint !== "string" || new URL(endpoint).origin !== OIDC_ISSUER) {
@@ -389,6 +403,27 @@ async function loadOidcMetadata() {
     }
   }
   return metadata;
+}
+
+async function fetchWithRetry(url, init, attempts = 3) {
+  let lastError;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const response = await fetch(url, init);
+      if (
+        response.ok ||
+        ![502, 522, 523, 524].includes(response.status) ||
+        attempt === attempts - 1
+      ) {
+        return response;
+      }
+    } catch (error) {
+      lastError = error;
+      if (attempt === attempts - 1) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
+  }
+  throw lastError || new Error("OIDC request failed");
 }
 
 async function verifyIdToken(token, metadata, expectedNonce) {
@@ -399,7 +434,7 @@ async function verifyIdToken(token, metadata, expectedNonce) {
   if (header.alg !== "ES256" || typeof header.kid !== "string") {
     throw new Error("OIDC ID token algorithm is not accepted");
   }
-  const keysResponse = await fetch(metadata.jwks_uri, { headers: { Accept: "application/json" } });
+  const keysResponse = await fetchWithRetry(metadata.jwks_uri, { headers: { Accept: "application/json" } });
   if (!keysResponse.ok) throw new Error("OIDC signing keys are unavailable");
   const keySet = await keysResponse.json();
   const jwk = Array.isArray(keySet.keys)
